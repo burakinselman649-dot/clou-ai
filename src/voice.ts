@@ -85,7 +85,8 @@ export async function speakText(
 
   if (!apiKey) {
     if (onEnd) onEnd();
-    return;
+  const voiceName = gender === 'female' ? 'Leda' : 'Puck';
+
   }
 
   // Aoede: Doğal ve sıcak kadın sesi | Charon: Tok ve doğal erkek sesi
@@ -114,10 +115,10 @@ export async function speakText(
           contents: [
             {
               parts: [
-                {
-                  text:
-                    'Read the following text aloud naturally, warmly, and expressively in its original language without adding any extra words:\n\n' +
-                    text,
+                text:
+  'Speak this in a lively, cute, expressive, youthful anime character voice with bright emotion and natural intonation, keeping the exact original language without adding any extra words:\n\n' +
+  text,
+
                 },
               ],
             },
