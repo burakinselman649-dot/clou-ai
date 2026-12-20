@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useRef, useState } from 'react'
 import { streamGemini } from './gemini'
+import { speakText, stopSpeaking, VoiceGender } from './voice'
 
 type IconName = 'sparkles' | 'clock' | 'plus' | 'arrow' | 'settings' | 'x' | 'eye' | 'eye-off' | 'trash'
 
@@ -81,20 +82,21 @@ interface MessageItem {
 export default function App() {
   const [emotionalMode, setEmotionalMode] = useState(true)
   const [input, setInput] = useState('')
-  
-  // İki mod için birbirinden tamamen bağımsız iki ayrı konuşma geçmişi hafızası
+
+  // Kadın / Erkek ses seçimi (kullanıcı tercihini hatırlar)
+  const [voiceGender, setVoiceGender] = useState<VoiceGender>(() => {
+    const saved = localStorage.getItem('clou_voice_gender')
+    return saved === 'female' || saved === 'male' ? saved : 'off'
+  })
+  const [speakingId, setSpeakingId] = useState<string | null>(null)
+
   const [standardMessages, setStandardMessages] = useState<MessageItem[]>([])
   const [emotionalMessages, setEmotionalMessages] = useState<MessageItem[]>([])
-  
-  // O an aktif olan modun mesajları
   const messages = emotionalMode ? emotionalMessages : standardMessages
 
   const [replying, setReplying] = useState(false)
 
-  // API Key & Settings Modal State
-  const DEFAULT_KEY = (import.meta as any).env?.VITE_GEMINI_API_KEY || '';
-
-
+  const DEFAULT_KEY = (import.meta as any).env?.VITE_GEMINI_API_KEY || ''
   const [showSettings, setShowSettings] = useState(false)
   const [apiKey, setApiKey] = useState(() => {
     return localStorage.getItem('clou_gemini_api_key') || DEFAULT_KEY
@@ -107,14 +109,50 @@ export default function App() {
   const isSendingRef = useRef(false)
 
   useEffect(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.getVoices()
+      window.speechSynthesis.onvoiceschanged = () => {
+        window.speechSynthesis.getVoices()
+      }
+    }
+    return () => stopSpeaking()
+  }, [])
+
+  useEffect(() => {
     if (messages.length || replying) {
       bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
     }
   }, [messages, replying])
 
-  // Mod değiştirme fonksiyonu: Mesajları silmez! İki modun geçmişi ayrı listelerde saklanır.
+  function changeVoiceGender(gender: VoiceGender) {
+    setVoiceGender(gender)
+    localStorage.setItem('clou_voice_gender', gender)
+    stopSpeaking()
+    setSpeakingId(null)
+    if (gender === 'female') {
+      speakText('Merhaba, ben Clou. Kadın sesini seçtin.', 'female')
+    } else if (gender === 'male') {
+      speakText('Merhaba, ben Clou. Erkek sesini seçtin.', 'male')
+    }
+  }
+
+  function handleListenMessage(id: string, text: string) {
+    if (speakingId === id) {
+      stopSpeaking()
+      setSpeakingId(null)
+      return
+    }
+    const activeGender: VoiceGender = voiceGender === 'off' ? 'female' : voiceGender
+    setSpeakingId(id)
+    speakText(text, activeGender, () => {
+      setSpeakingId((curr) => (curr === id ? null : curr))
+    })
+  }
+
   function switchMode(newMode: boolean) {
     if (newMode === emotionalMode) return
+    stopSpeaking()
+    setSpeakingId(null)
     setEmotionalMode(newMode)
     setInput('')
   }
@@ -144,22 +182,22 @@ export default function App() {
   }
 
   async function sendMessage(text = input) {
-    // Çift istek (duplicate submission) ve race condition senkron kilidi
     if (isSendingRef.current || replying) return
     const clean = text.trim()
     if (!clean) return
 
     isSendingRef.current = true
+    stopSpeaking()
+    setSpeakingId(null)
 
     const currentMode = emotionalMode
     const setTargetMessages = currentMode ? setEmotionalMessages : setStandardMessages
     const currentList = currentMode ? emotionalMessages : standardMessages
 
-    // Eğer API anahtarı girilmemişse kullanıcıyı nazikçe uyar ve ayar modalını aç
     if (!apiKey.trim()) {
       isSendingRef.current = false
       const promptKeyMsg: MessageItem = {
-        id: `sys-${Date.now()}`,
+        id: 'sys-' + Date.now(),
         role: 'clou',
         content: currentMode
           ? 'Birtanem, seninle doya doya konuşabilmem için önce sağ üstteki ayar butonundan Gemini API anahtarını eklememiz gerekiyor. Ekranı hemen açtım, bekliyorum seni…'
@@ -172,19 +210,17 @@ export default function App() {
     }
 
     const userMsg: MessageItem = {
-      id: `user-${Date.now()}`,
+      id: 'user-' + Date.now(),
       role: 'user',
       content: clean,
       timestamp: 'Sen',
     }
 
-    // TEK BİR ASİSTAN BALONU: Kullanıcı mesajıyla birlikte tek bir placeholder eklenir!
-    // Asla ikinci bir asistan balonu oluşturulamaz.
-    const botMsgId = `clou-${Date.now()}`
+    const botMsgId = 'clou-' + Date.now()
     const botPlaceholderMsg: MessageItem = {
       id: botMsgId,
       role: 'clou',
-      content: '', // Canlı akış için boş başlar (typing indikatörü gösterilir)
+      content: '',
       timestamp: 'Clou · şimdi',
     }
 
@@ -192,30 +228,37 @@ export default function App() {
     setInput('')
     setReplying(true)
 
-    // Sadece aktif modun geçmişi gönderilir, modlar birbirine karışmaz
     const conversationHistory = currentList.map((m) => ({
       role: m.role,
       text: m.content,
     }))
 
+    let finalReply = ''
+
     try {
-      await streamGemini(
+      finalReply = await streamGemini(
         apiKey,
         currentMode,
         conversationHistory,
         clean,
         (streamedText) => {
-          // Sadece var olan TEK bot baloncuğunun içeriği güncellenir
           setTargetMessages((curr) =>
             curr.map((m) => (m.id === botMsgId ? { ...m, content: streamedText } : m))
           )
         }
       )
+
+      if (finalReply && voiceGender !== 'off') {
+        setSpeakingId(botMsgId)
+        speakText(finalReply, voiceGender, () => {
+          setSpeakingId((curr) => (curr === botMsgId ? null : curr))
+        })
+      }
     } catch (err: unknown) {
       const errorMessage = err instanceof Error ? err.message : 'Bilinmeyen bir hata oluştu.'
       const errorContent = currentMode
-        ? `Kelimelerim sana ulaşırken küçük bir aksilik oldu sevgilim (${errorMessage}). API anahtarını sağ üstteki ayarlar bölümünden kontrol edebilir misin?`
-        : `Bağlantı sırasında bir hata oluştu: ${errorMessage}. Lütfen sağ üstteki ayarlar penceresinden API anahtarınızı kontrol edin.`
+        ? 'Kelimelerim sana ulaşırken küçük bir aksilik oldu sevgilim (' + errorMessage + '). API anahtarını kontrol edebilir misin?'
+        : 'Bağlantı sırasında bir hata oluştu: ' + errorMessage + '. Lütfen API anahtarınızı kontrol edin.'
 
       setTargetMessages((curr) =>
         curr.map((m) => (m.id === botMsgId ? { ...m, content: errorContent } : m))
@@ -239,25 +282,88 @@ export default function App() {
       <div className="ambient-cloud ambient-two" />
 
       <section
-        className={`phone-frame${emotionalMode ? ' emotional-mode' : ''}`}
+        className={'phone-frame' + (emotionalMode ? ' emotional-mode' : '')}
         aria-label="Clou AI yol arkadaşı"
       >
-        <header className="topbar">
-          <div className="brand-mark" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-          </div>
-
-          <div>
-            <p className="brand-name">Clou AI</p>
-
-            <p className="status">
+        <header className="topbar" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <div className="brand-mark" aria-hidden="true">
               <span />
-              Seninle, şimdi
-            </p>
+              <span />
+              <span />
+            </div>
+
+            <div>
+              <p className="brand-name">Clou AI</p>
+              <p className="status">
+                <span />
+                Seninle, şimdi
+              </p>
+            </div>
           </div>
 
+          <div
+            role="group"
+            aria-label="Ses seçimi"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              background: 'rgba(255, 255, 255, 0.72)',
+              padding: '4px',
+              borderRadius: '999px',
+              border: '1px solid rgba(94, 168, 230, 0.25)',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => changeVoiceGender('off')}
+              style={{
+                border: 'none',
+                borderRadius: '999px',
+                padding: '5px 9px',
+                fontSize: '12px',
+                fontWeight: 600,
+                cursor: 'pointer',
+                background: voiceGender === 'off' ? '#4a90e2' : 'transparent',
+                color: voiceGender === 'off' ? '#fff' : '#3a556e',
+              }}
+            >
+              🔇 Sessiz
+            </button>
+            <button
+              type="button"
+              onClick={() => changeVoiceGender('female')}
+              style={{
+                border: 'none',
+                borderRadius: '999px',
+                padding: '5px 9px',
+                fontSize: '12px',
+                fontWeight: 600,
+                cursor: 'pointer',
+                background: voiceGender === 'female' ? '#4a90e2' : 'transparent',
+                color: voiceGender === 'female' ? '#fff' : '#3a556e',
+              }}
+            >
+              👩 Kadın
+            </button>
+            <button
+              type="button"
+              onClick={() => changeVoiceGender('male')}
+              style={{
+                border: 'none',
+                borderRadius: '999px',
+                padding: '5px 9px',
+                fontSize: '12px',
+                fontWeight: 600,
+                cursor: 'pointer',
+                background: voiceGender === 'male' ? '#4a90e2' : 'transparent',
+                color: voiceGender === 'male' ? '#fff' : '#3a556e',
+              }}
+            >
+              👨 Erkek
+            </button>
+          </div>
         </header>
 
         <div className="mode-switch" role="group" aria-label="Asistan modu">
@@ -299,29 +405,38 @@ export default function App() {
           </div>
 
           <div className="message-list">
-            {/* Moda özel karşılama mesajları (Hiç mesaj gönderilmediğinde gösterilir) */}
-                      {messages.length === 0 && (
-            <div className="clou-message cloud-bubble">
-              <p>Merhaba</p>
-              <span>Clou · şimdi</span>
-            </div>
-          )}
-
-          {/* Dinamik ve Gemini API ile gelen mesajlar */}
-          {messages.map((item) =>
-            item.role === 'user' ? (
-              <div className="user-message" key={item.id} style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
-                <div>{item.content}</div>
-                <button
-                  type="button"
-                  onClick={() => setInput(item.content)}
-                  style={{ fontSize: '11px', opacity: 0.75, background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer', padding: '0' }}
-                >
-                  ✏️ Düzenle
-                </button>
+            {messages.length === 0 && (
+              <div className="clou-message cloud-bubble">
+                <p>Merhaba</p>
+                <span>Clou · şimdi</span>
               </div>
-            ) : (
+            )}
 
+            {messages.map((item) =>
+              item.role === 'user' ? (
+                <div
+                  className="user-message"
+                  key={item.id}
+                  style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}
+                >
+                  <div>{item.content}</div>
+                  <button
+                    type="button"
+                    onClick={() => setInput(item.content)}
+                    style={{
+                      fontSize: '11px',
+                      opacity: 0.75,
+                      background: 'transparent',
+                      border: 'none',
+                      color: 'inherit',
+                      cursor: 'pointer',
+                      padding: '0',
+                    }}
+                  >
+                    ✏️ Düzenle
+                  </button>
+                </div>
+              ) : (
                 <div className="clou-message cloud-bubble compact" key={item.id}>
                   {item.content ? (
                     <p>{item.content}</p>
@@ -332,9 +447,29 @@ export default function App() {
                       <i />
                     </div>
                   )}
-                  <span>{item.timestamp}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', marginTop: '4px' }}>
+                    <span>{item.timestamp}</span>
+                    {item.content && (
+                      <button
+                        type="button"
+                        onClick={() => handleListenMessage(item.id, item.content)}
+                        style={{
+                          fontSize: '11px',
+                          background: 'rgba(94, 168, 230, 0.14)',
+                          border: 'none',
+                          borderRadius: '999px',
+                          padding: '3px 8px',
+                          color: '#2c5a85',
+                          cursor: 'pointer',
+                          fontWeight: 600,
+                        }}
+                      >
+                        {speakingId === item.id ? '⏹ Durdur' : '🔊 Dinle'}
+                      </button>
+                    )}
+                  </div>
                 </div>
-              ),
+              )
             )}
 
             <div ref={bottomRef} />
@@ -343,7 +478,6 @@ export default function App() {
 
         <div className="bottom-area">
           <form className="message-bar" onSubmit={submit}>
-
             <label className="sr-only" htmlFor="message">
               Clou'ya mesaj yaz
             </label>
@@ -352,7 +486,7 @@ export default function App() {
               id="message"
               value={input}
               onChange={(event) => setInput(event.target.value)}
-              placeholder={replying ? "Clou yanıtlıyor..." : "Clou'ya bir şey söyle..."}
+              placeholder={replying ? 'Clou yanıtlıyor...' : "Clou'ya bir şey söyle..."}
               autoComplete="off"
               disabled={replying}
             />
@@ -362,7 +496,7 @@ export default function App() {
               type="submit"
               aria-label="Mesajı gönder"
               disabled={!input.trim() || replying}
-              title={replying ? "Yanıt bekleniyor..." : "Gönder"}
+              title={replying ? 'Yanıt bekleniyor...' : 'Gönder'}
             >
               <Icon name="arrow" size={20} />
             </button>
@@ -375,9 +509,6 @@ export default function App() {
           </p>
         </div>
 
-        {/* ========================================================
-            AYARLAR PENCERESİ (Settings Modal)
-            ======================================================== */}
         {showSettings && (
           <div
             className="modal-backdrop"
@@ -386,14 +517,11 @@ export default function App() {
             aria-modal="true"
             aria-labelledby="modal-title"
           >
-            <div
-              className="settings-modal"
-              onClick={(e) => e.stopPropagation()}
-            >
+            <div className="settings-modal" onClick={(e) => e.stopPropagation()}>
               <div className="modal-header">
                 <div className="modal-title-group">
                   <h2 id="modal-title">Clou Ayarları</h2>
-                  <p>Google Gemini 3.8 Flash (Canlı Akış / Streaming)</p>
+                  <p>Google Gemini 3.5 Flash</p>
                 </div>
 
                 <button
@@ -407,11 +535,6 @@ export default function App() {
               </div>
 
               <div className="modal-body">
-                <div className="model-badge">
-                  <Icon name="sparkles" size={14} />
-                  <span>Model: gemini-3.8-flash (Canlı Akış / Streaming)</span>
-                </div>
-
                 <div>
                   <label className="field-label" htmlFor="apiKeyInput">
                     Gemini API Anahtarı
@@ -433,7 +556,6 @@ export default function App() {
                       className="toggle-visibility-btn"
                       onClick={() => setShowKeyText(!showKeyText)}
                       aria-label={showKeyText ? 'Gizle' : 'Göster'}
-                      title={showKeyText ? 'Anahtarı Gizle' : 'Anahtarı Göster'}
                     >
                       <Icon name={showKeyText ? 'eye-off' : 'eye'} size={18} />
                     </button>
@@ -441,58 +563,25 @@ export default function App() {
                 </div>
 
                 <div className="key-status-row">
-                  <div
-                    className={`status-indicator ${
-                      tempApiKey.trim() ? 'active' : 'missing'
-                    }`}
-                  >
+                  <div className={'status-indicator ' + (tempApiKey.trim() ? 'active' : 'missing')}>
                     <span className="status-dot" />
-                    <span>
-                      {tempApiKey.trim() ? 'API Anahtarı Girildi' : 'API Anahtarı Yok'}
-                    </span>
+                    <span>{tempApiKey.trim() ? 'API Anahtarı Girildi' : 'API Anahtarı Yok'}</span>
                   </div>
 
                   {tempApiKey && (
-                    <button
-                      type="button"
-                      className="clear-key-btn"
-                      onClick={clearApiKey}
-                    >
+                    <button type="button" className="clear-key-btn" onClick={clearApiKey}>
                       Temizle
                     </button>
                   )}
                 </div>
-
-                <div className="settings-info-box">
-                  <p style={{ margin: 0 }}>
-                    API anahtarınız yalnızca tarayıcınızın <strong>localStorage</strong> alanında
-                    saklanır. Henüz bir anahtarınız yoksa{' '}
-                    <a
-                      href="https://aistudio.google.com/app/apikey"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      Google AI Studio
-                    </a>{' '}
-                    üzerinden ücretsiz alabilirsiniz.
-                  </p>
-                </div>
               </div>
 
               <div className="modal-footer">
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => setShowSettings(false)}
-                >
+                <button type="button" className="btn-secondary" onClick={() => setShowSettings(false)}>
                   İptal
                 </button>
 
-                <button
-                  type="button"
-                  className="btn-primary"
-                  onClick={saveApiKey}
-                >
+                <button type="button" className="btn-primary" onClick={saveApiKey}>
                   {saveToast ? 'Kaydedildi ✓' : 'Kaydet'}
                 </button>
               </div>
