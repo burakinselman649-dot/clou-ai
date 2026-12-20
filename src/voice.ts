@@ -1,9 +1,21 @@
 export type VoiceGender = 'off' | 'female' | 'male';
 
-function detectLang(text: string): 'tr-TR' | 'en-US' {
-  const hasTurkishChars = /[çğıöşüÇĞİÖŞÜ]/.test(text);
-  const turkishWords = /\b(merhaba|selam|nasılsın|evet|hayır|teşekkür|tamam|nedir|nasıl|için|bir|ve|bu|çok|güzel|canım|sevgilim)\b/i.test(text);
-  return hasTurkishChars || turkishWords ? 'tr-TR' : 'en-US';
+let currentAudio: HTMLAudioElement | null = null;
+let currentAudioUrl: string | null = null;
+
+export function stopSpeaking(): void {
+  if (currentAudio) {
+    currentAudio.pause();
+    currentAudio.currentTime = 0;
+    currentAudio = null;
+  }
+  if (currentAudioUrl) {
+    URL.revokeObjectURL(currentAudioUrl);
+    currentAudioUrl = null;
+  }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    window.speechSynthesis.cancel();
+  }
 }
 
 function cleanTextForSpeech(text: string): string {
@@ -15,18 +27,47 @@ function cleanTextForSpeech(text: string): string {
     .trim();
 }
 
-export function stopSpeaking(): void {
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-    window.speechSynthesis.cancel();
+function pcmBase64ToWavUrl(base64Pcm: string, sampleRate = 24000): string {
+  const binary = atob(base64Pcm);
+  const pcmLength = binary.length;
+  const buffer = new ArrayBuffer(44 + pcmLength);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + pcmLength, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, pcmLength, true);
+
+  const bytes = new Uint8Array(buffer, 44);
+  for (let i = 0; i < pcmLength; i++) {
+    bytes[i] = binary.charCodeAt(i);
   }
+
+  const blob = new Blob([buffer], { type: 'audio/wav' });
+  return URL.createObjectURL(blob);
 }
 
-export function speakText(
+export async function speakText(
   rawText: string,
   gender: VoiceGender,
   onEnd?: () => void
-): void {
-  if (gender === 'off' || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+): Promise<void> {
+  if (gender === 'off') {
     if (onEnd) onEnd();
     return;
   }
@@ -37,43 +78,96 @@ export function speakText(
     return;
   }
 
-  window.speechSynthesis.cancel();
+  stopSpeaking();
 
-  const utterance = new SpeechSynthesisUtterance(text);
-  const lang = detectLang(text);
-  utterance.lang = lang;
+  const envKey = (import.meta as any).env?.VITE_GEMINI_API_KEY || '';
+  const apiKey = (localStorage.getItem('clou_gemini_api_key') || envKey).trim();
 
-  const voices = window.speechSynthesis.getVoices();
-  const langVoices = voices.filter((v) =>
-    v.lang.toLowerCase().startsWith(lang.slice(0, 2).toLowerCase())
-  );
-
-  const femaleHints = /female|woman|yelda|seda|emel|ayşe|zeynep|samantha|victoria|zira|aria|jenny|natasha|google/i;
-  const maleHints = /male|man|tolga|ahmet|mehmet|cem|david|mark|alex|daniel|guy|christopher|ryan/i;
-
-  let chosenVoice = langVoices.find((v) =>
-    gender === 'female' ? femaleHints.test(v.name) : maleHints.test(v.name)
-  );
-
-  if (!chosenVoice && langVoices.length > 1) {
-    chosenVoice = gender === 'female' ? langVoices[0] : langVoices[1];
-  } else if (!chosenVoice && langVoices.length === 1) {
-    chosenVoice = langVoices[0];
+  if (!apiKey) {
+    if (onEnd) onEnd();
+    return;
   }
 
-  if (chosenVoice) {
-    utterance.voice = chosenVoice;
+  // Aoede: Doğal ve sıcak kadın sesi | Charon: Tok ve doğal erkek sesi
+  const voiceName = gender === 'female' ? 'Aoede' : 'Charon';
+
+  const ttsModels = [
+    'gemini-2.5-flash-preview-tts',
+    'gemini-2.0-flash',
+  ];
+
+  for (const model of ttsModels) {
+    try {
+      const url =
+        'https://googleapis.com' +
+        model +
+        ':generateContent?key=' +
+        encodeURIComponent(apiKey);
+
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                {
+                  text:
+                    'Read the following text aloud naturally, warmly, and expressively in its original language without adding any extra words:\n\n' +
+                    text,
+                },
+              ],
+            },
+          ],
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName,
+                },
+              },
+            },
+          },
+        }),
+      });
+
+      if (!response.ok) continue;
+
+      const data = await response.json();
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const audioPart = parts.find((p: any) => p?.inlineData?.data);
+
+      if (audioPart?.inlineData?.data) {
+        const mime: string = audioPart.inlineData.mimeType || '';
+        let audioUrl = '';
+
+        if (mime.includes('wav') || mime.includes('mp3') || mime.includes('ogg')) {
+          audioUrl = 'data:' + mime + ';base64,' + audioPart.inlineData.data;
+        } else {
+          const rateMatch = mime.match(/rate=(\d+)/);
+          const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
+          audioUrl = pcmBase64ToWavUrl(audioPart.inlineData.data, sampleRate);
+          currentAudioUrl = audioUrl;
+        }
+
+        const audio = new Audio(audioUrl);
+        currentAudio = audio;
+        audio.onended = () => {
+          stopSpeaking();
+          if (onEnd) onEnd();
+        };
+        audio.onerror = () => {
+          stopSpeaking();
+          if (onEnd) onEnd();
+        };
+        await audio.play();
+        return;
+      }
+    } catch {
+      // Sonraki modeli dene
+    }
   }
 
-  utterance.pitch = gender === 'female' ? 1.15 : 0.82;
-  utterance.rate = gender === 'female' ? 1.02 : 0.96;
-
-  utterance.onend = () => {
-    if (onEnd) onEnd();
-  };
-  utterance.onerror = () => {
-    if (onEnd) onEnd();
-  };
-
-  window.speechSynthesis.speak(utterance);
+  if (onEnd) onEnd();
 }
