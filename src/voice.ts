@@ -20,7 +20,6 @@ export function stopSpeaking(): void {
 
 function cleanTextForSpeech(text: string): string {
   return text
-    .replace(/```[\s\(\S\)]*?```/g, ' ')
     .replace(/[*#_~`>]/g, '')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/\s+/g, ' ')
@@ -88,13 +87,15 @@ export async function speakText(
     return;
   }
 
-  // Kesin çalışan doğal AI sesleri (Aoede: Kadın | Charon: Erkek) + Anime tonlama komutu
   const voiceName = gender === 'female' ? 'Aoede' : 'Charon';
 
   const ttsModels = [
     'gemini-2.5-flash-preview-tts',
+    'gemini-2.5-flash',
     'gemini-2.0-flash',
   ];
+
+  let lastErr = '';
 
   for (const model of ttsModels) {
     try {
@@ -115,7 +116,7 @@ export async function speakText(
               parts: [
                 {
                   text:
-                    'Read this aloud with an energetic, cheerful, expressive anime character tone in its original language without adding extra words:\n\n' +
+                    'Say the following text aloud in a lively, expressive, cute anime character style in its original language without adding any extra words: ' +
                     text,
                 },
               ],
@@ -134,7 +135,11 @@ export async function speakText(
         }),
       });
 
-      if (!response.ok) continue;
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        lastErr = model + ': ' + (errData?.error?.message || response.status);
+        continue;
+      }
 
       const data = await response.json();
       const parts = data?.candidates?.[0]?.content?.parts || [];
@@ -154,9 +159,8 @@ export async function speakText(
         }
 
         const audio = new Audio(audioUrl);
-        // Anime karakteri gibi daha genç, canlı ve tiz tonlama için hız/perde ayarı:
         audio.preservesPitch = false;
-        audio.playbackRate = gender === 'female' ? 1.14 : 1.07;
+        audio.playbackRate = gender === 'female' ? 1.12 : 1.05;
 
         currentAudio = audio;
         audio.onended = () => {
@@ -170,10 +174,11 @@ export async function speakText(
         await audio.play();
         return;
       }
-    } catch {
-      // Sonraki modeli dene
+    } catch (e: any) {
+      lastErr = e?.message || String(e);
     }
   }
 
+  console.warn('TTS Hatası:', lastErr);
   if (onEnd) onEnd();
 }
