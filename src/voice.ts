@@ -26,6 +26,64 @@ function cleanTextForSpeech(text: string): string {
     .trim();
 }
 
+function detectLang(text: string): 'tr-TR' | 'en-US' {
+  const hasTr = /[çğıöşüÇĞİÖŞÜ]/.test(text);
+  const trWords = /\b(merhaba|selam|nasılsın|evet|hayır|teşekkür|tamam|nedir|nasıl|için|bir|ve|bu|çok|güzel|canım|sevgilim|kadın|erkek|sesini|seçtin|ben|clou)\b/i.test(text);
+  return hasTr || trWords ? 'tr-TR' : 'en-US';
+}
+
+function speakWithNeuralBrowserVoice(
+  text: string,
+  gender: VoiceGender,
+  onEnd?: () => void
+): void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    if (onEnd) onEnd();
+    return;
+  }
+
+  window.speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(text);
+  const lang = detectLang(text);
+  utterance.lang = lang;
+
+  const voices = window.speechSynthesis.getVoices();
+  const langPrefix = lang.slice(0, 2).toLowerCase();
+  const langVoices = voices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix));
+
+  // Doğal (Natural/Neural/Online) insan seslerini en üste önceliklendir
+  const naturalFemale = /emel|seda|yelda|aria|jenny|ana|sonia|natasha|samantha|natural|online|google/i;
+  const naturalMale = /ahmet|tolga|cem|guy|christopher|ryan|eric|daniel|david|natural|online/i;
+
+  let chosen =
+    langVoices.find((v) =>
+      gender === 'female'
+        ? /emel|aria|jenny|ana|sonia/i.test(v.name)
+        : /ahmet|guy|christopher|ryan|eric/i.test(v.name)
+    ) ||
+    langVoices.find((v) =>
+      gender === 'female' ? naturalFemale.test(v.name) : naturalMale.test(v.name)
+    ) ||
+    (gender === 'female' ? langVoices[0] : langVoices[1] || langVoices[0]);
+
+  if (chosen) {
+    utterance.voice = chosen;
+  }
+
+  // Anime karakteri gibi canlı, tiz ve enerjik tonlama
+  utterance.pitch = gender === 'female' ? 1.28 : 0.92;
+  utterance.rate = gender === 'female' ? 1.12 : 1.06;
+
+  utterance.onend = () => {
+    if (onEnd) onEnd();
+  };
+  utterance.onerror = () => {
+    if (onEnd) onEnd();
+  };
+
+  window.speechSynthesis.speak(utterance);
+}
+
 function pcmBase64ToWavUrl(base64Pcm: string, sampleRate = 24000): string {
   const binary = atob(base64Pcm);
   const pcmLength = binary.length;
@@ -82,103 +140,89 @@ export async function speakText(
   const envKey = (import.meta as any).env?.VITE_GEMINI_API_KEY || '';
   const apiKey = (localStorage.getItem('clou_gemini_api_key') || envKey).trim();
 
-  if (!apiKey) {
-    if (onEnd) onEnd();
-    return;
-  }
+  if (apiKey) {
+    const voiceName = gender === 'female' ? 'Aoede' : 'Charon';
+    const ttsModels = ['gemini-2.5-flash-preview-tts', 'gemini-2.0-flash'];
 
-  const voiceName = gender === 'female' ? 'Aoede' : 'Charon';
+    for (const model of ttsModels) {
+      try {
+        const url =
+          'https://generativelanguage.' +
+          'googleapis.com' +
+          '/v1beta/models/' +
+          model +
+          ':generateContent?key=' +
+          encodeURIComponent(apiKey);
 
-  const ttsModels = [
-    'gemini-2.5-flash-preview-tts',
-    'gemini-2.5-flash',
-    'gemini-2.0-flash',
-  ];
-
-  let lastErr = '';
-
-  for (const model of ttsModels) {
-    try {
-      const url =
-        'https://generativelanguage.' +
-        'googleapis.com' +
-        '/v1beta/models/' +
-        model +
-        ':generateContent?key=' +
-        encodeURIComponent(apiKey);
-
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                {
-                  text:
-                    'Say the following text aloud in a lively, expressive, cute anime character style in its original language without adding any extra words: ' +
-                    text,
-                },
-              ],
-            },
-          ],
-          generationConfig: {
-            responseModalities: ['AUDIO'],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: {
-                  voiceName,
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  {
+                    text:
+                      'Say this aloud in a lively, cute, expressive anime character voice in its original language without adding extra words: ' +
+                      text,
+                  },
+                ],
+              },
+            ],
+            generationConfig: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: {
+                    voiceName,
+                  },
                 },
               },
             },
-          },
-        }),
-      });
+          }),
+        });
 
-      if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        lastErr = model + ': ' + (errData?.error?.message || response.status);
-        continue;
-      }
+        if (!response.ok) continue;
 
-      const data = await response.json();
-      const parts = data?.candidates?.[0]?.content?.parts || [];
-      const audioPart = parts.find((p: any) => p?.inlineData?.data);
+        const data = await response.json();
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        const audioPart = parts.find((p: any) => p?.inlineData?.data);
 
-      if (audioPart?.inlineData?.data) {
-        const mime: string = audioPart.inlineData.mimeType || '';
-        let audioUrl = '';
+        if (audioPart?.inlineData?.data) {
+          const mime: string = audioPart.inlineData.mimeType || '';
+          let audioUrl = '';
 
-        if (mime.includes('wav') || mime.includes('mp3') || mime.includes('ogg')) {
-          audioUrl = 'data:' + mime + ';base64,' + audioPart.inlineData.data;
-        } else {
-          const rateMatch = mime.match(/rate=(\d+)/);
-          const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
-          audioUrl = pcmBase64ToWavUrl(audioPart.inlineData.data, sampleRate);
-          currentAudioUrl = audioUrl;
+          if (mime.includes('wav') || mime.includes('mp3') || mime.includes('ogg')) {
+            audioUrl = 'data:' + mime + ';base64,' + audioPart.inlineData.data;
+          } else {
+            const rateMatch = mime.match(/rate=(\d+)/);
+            const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
+            audioUrl = pcmBase64ToWavUrl(audioPart.inlineData.data, sampleRate);
+            currentAudioUrl = audioUrl;
+          }
+
+          const audio = new Audio(audioUrl);
+          audio.preservesPitch = false;
+          audio.playbackRate = gender === 'female' ? 1.13 : 1.06;
+
+          currentAudio = audio;
+          audio.onended = () => {
+            stopSpeaking();
+            if (onEnd) onEnd();
+          };
+          audio.onerror = () => {
+            stopSpeaking();
+            if (onEnd) onEnd();
+          };
+          await audio.play();
+          return;
         }
-
-        const audio = new Audio(audioUrl);
-        audio.preservesPitch = false;
-        audio.playbackRate = gender === 'female' ? 1.12 : 1.05;
-
-        currentAudio = audio;
-        audio.onended = () => {
-          stopSpeaking();
-          if (onEnd) onEnd();
-        };
-        audio.onerror = () => {
-          stopSpeaking();
-          if (onEnd) onEnd();
-        };
-        await audio.play();
-        return;
+      } catch {
+        // Kota dolduysa yedek motora gec
       }
-    } catch (e: any) {
-      lastErr = e?.message || String(e);
     }
   }
 
-  console.warn('TTS Hatası:', lastErr);
-  if (onEnd) onEnd();
+  // Kota dolduysa veya AI TTS yanit vermezse aninda yuksek kaliteli sesle konus:
+  speakWithNeuralBrowserVoice(text, gender, onEnd);
 }
