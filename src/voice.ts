@@ -88,8 +88,8 @@ export async function speakText(
     return;
   }
 
-  // Leda: Genç, parlak ve enerjik anime kadın sesi | Puck: Canlı, genç anime erkek sesi
-  const voiceName = gender === 'female' ? 'Leda' : 'Puck';
+  // Kesin çalışan doğal AI sesleri (Aoede: Kadın | Charon: Erkek) + Anime tonlama komutu
+  const voiceName = gender === 'female' ? 'Aoede' : 'Charon';
 
   const ttsModels = [
     'gemini-2.5-flash-preview-tts',
@@ -115,7 +115,7 @@ export async function speakText(
               parts: [
                 {
                   text:
-                    'Speak this in a lively, cute, expressive, youthful anime character voice with bright emotion and natural intonation, keeping the exact original language without adding any extra words:\n\n' +
+                    'Read this aloud with an energetic, cheerful, expressive anime character tone in its original language without adding extra words:\n\n' +
                     text,
                 },
               ],
@@ -154,6 +154,10 @@ export async function speakText(
         }
 
         const audio = new Audio(audioUrl);
+        // Anime karakteri gibi daha genç, canlı ve tiz tonlama için hız/perde ayarı:
+        audio.preservesPitch = false;
+        audio.playbackRate = gender === 'female' ? 1.14 : 1.07;
+
         currentAudio = audio;
         audio.onended = () => {
           stopSpeaking();
