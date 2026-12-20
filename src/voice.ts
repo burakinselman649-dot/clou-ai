@@ -85,12 +85,11 @@ export async function speakText(
 
   if (!apiKey) {
     if (onEnd) onEnd();
-  const voiceName = gender === 'female' ? 'Leda' : 'Puck';
-
+    return;
   }
 
-  // Aoede: Doğal ve sıcak kadın sesi | Charon: Tok ve doğal erkek sesi
-  const voiceName = gender === 'female' ? 'Aoede' : 'Charon';
+  // Leda: Genç, parlak ve enerjik anime kadın sesi | Puck: Canlı, genç anime erkek sesi
+  const voiceName = gender === 'female' ? 'Leda' : 'Puck';
 
   const ttsModels = [
     'gemini-2.5-flash-preview-tts',
@@ -100,10 +99,9 @@ export async function speakText(
   for (const model of ttsModels) {
     try {
       const url =
-        'https://generativelanguage.' + 'googleapis.com' + '/v1beta/models/' +
-
-
-
+        'https://generativelanguage.' +
+        'googleapis.com' +
+        '/v1beta/models/' +
         model +
         ':generateContent?key=' +
         encodeURIComponent(apiKey);
@@ -115,10 +113,10 @@ export async function speakText(
           contents: [
             {
               parts: [
-                text:
-  'Speak this in a lively, cute, expressive, youthful anime character voice with bright emotion and natural intonation, keeping the exact original language without adding any extra words:\n\n' +
-  text,
-
+                {
+                  text:
+                    'Speak this in a lively, cute, expressive, youthful anime character voice with bright emotion and natural intonation, keeping the exact original language without adding any extra words:\n\n' +
+                    text,
                 },
               ],
             },
