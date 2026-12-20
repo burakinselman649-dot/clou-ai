@@ -60,7 +60,10 @@ export default async function handler(req: Request): Promise<Response> {
 
     // Anime karakteri gibi daha genç, enerjik ve ifadeli perde & hız ayarı
     const pitch = gender === 'female' ? '+16Hz' : '+6Hz';
-    const rate = gender === 'female' ? '+8%' : '+5%';
+    const host = 'speech.platform.' + 'bing.com';
+const path = '/consumer/speech/synthesize/readaloud/edge/v1';
+const wsUrl = `wss://${host}${path}?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}&Sec-MS-GEC=${secMsGec}&Sec-MS-GEC-Version=1-130.0.2849.68&ConnectionId=${connId}`;
+
 
     const secMsGec = await generateSecMsGec();
     const connId = crypto.randomUUID().replace(/-/g, '');
@@ -84,7 +87,8 @@ export default async function handler(req: Request): Promise<Response> {
           `Content-Type:application/json; charset=utf-8\r\n` +
           `Path:speech.config\r\n\r\n` +
           `{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}`;
-        ws.send(configMsg);
+        `<speak version='1.0' xmlns='http://w3.org' xml:lang='${lang}'>` +
+
 
         const reqId = crypto.randomUUID().replace(/-/g, '');
         const ssml =
