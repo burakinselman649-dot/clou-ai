@@ -99,7 +99,8 @@ export async function speakText(
   for (const model of ttsModels) {
     try {
       const url =
-        'https://generativelanguage.' + 'googleapis.com' +
+        'https://generativelanguage.' + 'googleapis.com' + '/v1beta/models/' +
+
 
 
         model +
