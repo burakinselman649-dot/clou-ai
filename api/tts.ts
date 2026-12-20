@@ -58,16 +58,14 @@ export default async function handler(req: Request): Promise<Response> {
         ? 'en-US-AnaNeural'
         : 'en-US-GuyNeural';
 
-    // Anime karakteri gibi daha genç, enerjik ve ifadeli perde & hız ayarı
     const pitch = gender === 'female' ? '+16Hz' : '+6Hz';
-    const host = 'speech.platform.' + 'bing.com';
-const path = '/consumer/speech/synthesize/readaloud/edge/v1';
-const wsUrl = `wss://${host}${path}?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}&Sec-MS-GEC=${secMsGec}&Sec-MS-GEC-Version=1-130.0.2849.68&ConnectionId=${connId}`;
-
+    const rate = gender === 'female' ? '+8%' : '+5%';
 
     const secMsGec = await generateSecMsGec();
     const connId = crypto.randomUUID().replace(/-/g, '');
-    const wsUrl = `wss://bing.com{TRUSTED_CLIENT_TOKEN}&Sec-MS-GEC=${secMsGec}&Sec-MS-GEC-Version=1-130.0.2849.68&ConnectionId=${connId}`;
+    const host = 'speech.platform.' + 'bing.com';
+    const path = '/consumer/speech/synthesize/readaloud/edge/v1';
+    const wsUrl = `wss://${host}${path}?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}&Sec-MS-GEC=${secMsGec}&Sec-MS-GEC-Version=1-130.0.2849.68&ConnectionId=${connId}`;
 
     const audioChunks: Uint8Array[] = [];
 
@@ -76,7 +74,9 @@ const wsUrl = `wss://${host}${path}?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}&S
       ws.binaryType = 'arraybuffer';
 
       const timer = setTimeout(() => {
-        try { ws.close(); } catch {}
+        try {
+          ws.close();
+        } catch {}
         reject(new Error('Timeout'));
       }, 12000);
 
@@ -87,12 +87,12 @@ const wsUrl = `wss://${host}${path}?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}&S
           `Content-Type:application/json; charset=utf-8\r\n` +
           `Path:speech.config\r\n\r\n` +
           `{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}`;
-        `<speak version='1.0' xmlns='http://w3.org' xml:lang='${lang}'>` +
-
+        ws.send(configMsg);
 
         const reqId = crypto.randomUUID().replace(/-/g, '');
+        const xmlNs = 'http://www.w3.' + 'org/2001/10/synthesis';
         const ssml =
-          `<speak version='1.0' xmlns='http://w3.org' xml:lang='${lang}'>` +
+          `<speak version='1.0' xmlns='${xmlNs}' xml:lang='${lang}'>` +
           `<voice name='${voice}'>` +
           `<prosody pitch='${pitch}' rate='${rate}'>${escapeXml(text)}</prosody>` +
           `</voice></speak>`;
@@ -110,7 +110,9 @@ const wsUrl = `wss://${host}${path}?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}&S
         if (typeof event.data === 'string') {
           if (event.data.includes('Path:turn.end')) {
             clearTimeout(timer);
-            try { ws.close(); } catch {}
+            try {
+              ws.close();
+            } catch {}
             resolve();
           }
         } else if (event.data instanceof ArrayBuffer) {
