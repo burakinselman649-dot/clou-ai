@@ -100,6 +100,7 @@ export async function speakText(
     try {
       const url =
         'https://googleapis.com' +
+
         model +
         ':generateContent?key=' +
         encodeURIComponent(apiKey);
